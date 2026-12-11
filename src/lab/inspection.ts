@@ -17,6 +17,12 @@ export function roundHistory(lot: Lot) {
       ...(round.retest ? {retest: round.retest} : {}),
       ...(round.close ? {close: round.close} : {}),
     })),
+    adjudications: lot.adjudications.map(entry => ({
+      requestId: entry.request.requestId,
+      reason: entry.request.reason,
+      request: entry.request,
+      decision: entry.decision,
+    })),
     ...(lot.void ? {withdrawal: lot.void} : {}),
   };
 }

@@ -3,7 +3,7 @@ import {encodeFixture} from '../wire/fixture.js';
 import {pathToFileURL} from 'node:url';
 import {IntakeService} from './service.js';
 import {encode, type Examination} from '../wire/examination.js';
-import {readDesk, readReceiptFile, receiveExport} from './files.js';
+import {readDesk, readReceiptFile, receiveExport, requestAdjudication} from './files.js';
 import {type Receipt} from './receipts.js';
 
 const EXAMPLE_LOT = 'LOT-2026-01';
@@ -42,10 +42,15 @@ export async function run(argv: readonly string[]): Promise<unknown> {
     return header;
   }
   if (action === 'inspect' && ledger && argv.length <= 5) {
+    if (argv[2] === 'adjudication') {
+      const service = await readDesk(ledger);
+      return service.adjudication(argv[3]!);
+    }
     return (await readDesk(ledger)).inspect(argv.slice(2));
   }
-  if (!ledger || argv.length > (action === 'ingest' || action === 'handoff' ? 4 : 3)) throw new Error('usage: demo | fixture JSONL EXPORT BATCH | inspect LEDGER ACTION | ingest LEDGER EXPORT [DECLARATION] | list LEDGER | status/receipt/evidence LEDGER LOT | verify LEDGER JSON');
+  if (!ledger || argv.length > (action === 'ingest' || action === 'handoff' || action === 'adjudicate' ? 4 : 3)) throw new Error('usage: demo | fixture JSONL EXPORT BATCH | inspect LEDGER ACTION | ingest LEDGER EXPORT [DECLARATION] | adjudicate LEDGER REQUEST-JSON | list LEDGER | status/receipt/evidence LEDGER LOT | verify LEDGER JSON');
   if (action === 'ingest' && identifier) return receiveExport(ledger, identifier, declaration);
+  if (action === 'adjudicate' && identifier) return requestAdjudication(ledger, identifier);
   const service = await readDesk(ledger);
   if (action === 'handoff' && identifier) {
     return service.handoff(await readReceiptFile(identifier), declaration ? await readReceiptFile(declaration) : undefined);

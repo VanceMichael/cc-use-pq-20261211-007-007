@@ -127,7 +127,9 @@ test('receipt stores a stable exam history and recognizes subsequent withdrawal'
   assert.equal(service.verify(receipt),'withdrawn');
   assert.throws(() => service.receipt(lot),{code:'no-receipt'});
   assert.equal(service.status(lot).voidReason,'外袋破裂');
-  assert.equal(service.evidence(lot).at(-1)!.result.state,'accepted');
+  const lastEvidence=service.evidence(lot).at(-1)!;
+  assert.equal(lastEvidence.kind,'frame');
+  if (lastEvidence.kind==='frame') assert.equal(lastEvidence.result.state,'accepted');
 });
 
 test('hand-off marks cleared, waiting, failed, missing and withdrawn separately', async () => {

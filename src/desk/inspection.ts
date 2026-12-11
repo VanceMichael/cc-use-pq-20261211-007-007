@@ -20,5 +20,8 @@ export function inspectDesk(checkpoint: Checkpoint, words: readonly string[]): u
     const stored = checkpoint.serial(meter,serial);
     return stored ? {meter,serial,...stored} : {meter,serial,state:'not-seen'};
   }
-  throw new FormatError('command','expected history LOT, compare LOT LOT, boundary LOT MARGIN or serial METER SERIAL');
+  if (action === 'adjudication' && first && !second) {
+    return checkpoint.adjudication(identifier(first,'requestId')) ?? {requestId: first, state: 'not-seen'};
+  }
+  throw new FormatError('command','expected history LOT, compare LOT LOT, boundary LOT MARGIN, serial METER SERIAL or adjudication REQUEST-ID');
 }

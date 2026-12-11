@@ -1,6 +1,15 @@
 import {FormatError} from '../wire/bytes.js';
 import {type InstrumentRecord, TESTS} from '../wire/examination.js';
 import {activeRound, applyExamination, type Lot, lotPhase, nextExpected, type Rejection} from './lots.js';
+import {
+  decideAdjudication,
+  evidenceOfRequest,
+  requestFingerprint,
+  requestKey,
+  type AdjudicationDecision,
+  type AdjudicationEntry,
+  type ReadjudicationRequest,
+} from './adjudication.js';
 
 export type RegisterResult =
   | {state: 'accepted'; lot: string}
@@ -13,6 +22,8 @@ export type RecordedResult = Extract<RegisterResult, {state: 'accepted' | 'rejec
 export interface SerialEntry {
   digest: string;
   outcome: RecordedResult;
+  /** Present once a supervisor has confirmed this serial for re-adjudication. */
+  adjudication?: AdjudicationEntry;
 }
 
 function serialKey(meter: number, serial: number): string {
@@ -32,6 +43,10 @@ export interface RegistrySummary {
 export class Registry {
   private readonly lots = new Map<string, Lot>();
   private readonly serials = new Map<string, SerialEntry>();
+  /** Idempotency index: requestId -> resolved entry, including requests for lots never admitted. */
+  private readonly requests = new Map<string, AdjudicationEntry>();
+  /** Adjudications for frames whose lot does not (yet) exist, keyed by frame lot. */
+  private readonly orphanAdjudications = new Map<string, AdjudicationEntry[]>();
 
   admit(record: InstrumentRecord): RegisterResult {
     const key = serialKey(record.meter, record.serial);
@@ -45,16 +60,95 @@ export class Registry {
     }
 
     const lotId = record.event.lot;
+    const existed = this.lots.has(lotId);
     const decision = applyExamination(this.lots.get(lotId), record);
     let outcome: RecordedResult;
     if (decision.accepted) {
-      this.lots.set(lotId, decision.lot);
+      const lot = decision.lot;
+      if (!existed) {
+        const pending = this.orphanAdjudications.get(lotId);
+        if (pending) {
+          lot.adjudications.push(...pending.map(entry => structuredClone(entry)));
+          this.orphanAdjudications.delete(lotId);
+        }
+      }
+      this.lots.set(lotId, lot);
       outcome = {state: 'accepted', lot: lotId};
     } else {
       outcome = {state: 'rejected', lot: lotId, code: decision.code, message: decision.message};
     }
     this.serials.set(key, {digest: record.digest, outcome});
     return outcome;
+  }
+
+  /**
+   * Confirm an old rejected frame and re-adjudicate it. The original rejection
+   * stays visible on the serial; only an adopted decision changes the lot.
+   * A repeated requestId always returns the single decision it first produced.
+   */
+  adjudicate(request: ReadjudicationRequest, record: InstrumentRecord): AdjudicationDecision {
+    const key = requestKey(request);
+    const existing = this.requests.get(key);
+    if (existing) {
+      if (requestFingerprint(existing.request) === requestFingerprint(request)) {
+        return existing.decision;
+      }
+      const conflict: AdjudicationEntry = {request: structuredClone(request), decision: {
+        requestId: request.requestId, reason: request.reason,
+        outcome: {effect: 'refused', code: 'evidence-mismatch',
+                  message: 'requestId is already bound to a different re-adjudication request'},
+      }};
+      this.requests.set(key, conflict);
+      this.attachAdjudication(conflict);
+      return conflict.decision;
+    }
+
+    const serial = this.serials.get(serialKey(request.meter, request.serial));
+    let decision: AdjudicationDecision;
+    if (!serial) {
+      decision = {requestId: request.requestId, reason: request.reason,
+                  outcome: {effect: 'refused', code: 'not-seen',
+                            message: 'the meter and serial were never observed in an intake export'}};
+    } else if (serial.outcome.state !== 'rejected') {
+      decision = {requestId: request.requestId, reason: request.reason,
+                  outcome: {effect: 'refused', code: 'not-rejected',
+                            message: 'only a rejected frame can be confirmed for re-adjudication'}};
+    } else if (serial.digest !== request.digest || record.digest !== request.digest
+               || record.meter !== request.meter || record.serial !== request.serial) {
+      decision = {requestId: request.requestId, reason: request.reason,
+                  outcome: {effect: 'refused', code: 'evidence-mismatch',
+                            message: 'the confirmed evidence does not identify the original rejected frame'}};
+    } else {
+      const result = decideAdjudication(request, record, this.lots.get(record.event.lot), applyExamination);
+      decision = result.decision;
+      if (result.lot) this.lots.set(record.event.lot, result.lot);
+    }
+
+    const entry: AdjudicationEntry = {request: structuredClone(request), decision: structuredClone(decision)};
+    this.requests.set(key, entry);
+    if (serial) serial.adjudication = structuredClone(entry);
+    this.attachAdjudication(entry);
+    return decision;
+  }
+
+  private attachAdjudication(entry: AdjudicationEntry): void {
+    const lotId = this.lotIdOf(entry);
+    if (!lotId) return; // request for a serial that was never observed: kept only in the request index
+    const lot = this.lots.get(lotId);
+    if (lot) {
+      lot.adjudications.push(structuredClone(entry));
+      return;
+    }
+    const orphans = this.orphanAdjudications.get(lotId) ?? [];
+    orphans.push(structuredClone(entry));
+    this.orphanAdjudications.set(lotId, orphans);
+  }
+
+  private lotIdOf(entry: AdjudicationEntry): string {
+    // The confirmed frame carries its lot in its event; for pre-validation refusals
+    // the serial outcome already recorded the lot at first ingestion.
+    const serial = this.serials.get(serialKey(entry.request.meter, entry.request.serial));
+    return serial?.outcome.lot ?? '';
   }
 
   lot(id: string): Lot {
@@ -65,6 +159,11 @@ export class Registry {
 
   serial(meter: number, sequence: number): SerialEntry | undefined {
     const value = this.serials.get(serialKey(meter, sequence));
+    return value && structuredClone(value);
+  }
+
+  adjudication(requestId: string): AdjudicationEntry | undefined {
+    const value = this.requests.get(requestId);
     return value && structuredClone(value);
   }
 
@@ -101,6 +200,15 @@ export function lotView(lot: Lot) {
     })),
     ...(round.close ? {verdict: structuredClone(round.close.verdict)} : {}),
     ...(lot.void ? {voidReason: lot.void.reason} : {}),
+    adjudications: lot.adjudications.map(entry => ({
+      requestId: entry.request.requestId,
+      reason: entry.request.reason,
+      evidence: evidenceOfRequest(entry.request),
+      effect: entry.decision.outcome.effect,
+      ...(entry.decision.outcome.effect === 'refused'
+        ? {code: entry.decision.outcome.code, message: entry.decision.outcome.message}
+        : {lot: entry.decision.outcome.lot}),
+    })),
     next: nextExpected(lot),
   };
 }

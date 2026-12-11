@@ -1,5 +1,6 @@
 import {type Crop, type Examination, type InstrumentRecord, type Measure, TESTS} from '../wire/examination.js';
 import {type Verdict, determineVerdict, minimumMass, missingMetrics, requireMeasurements} from './rules.js';
+import {type AdjudicationEntry} from './adjudication.js';
 
 export interface Evidence {
   meter: number;
@@ -41,6 +42,8 @@ export interface Lot {
   grams: number;
   intake: Evidence;
   history: Round[];
+  /** Desk-side re-adjudications of previously rejected frames, in request order. */
+  adjudications: AdjudicationEntry[];
   void?: VoidNotice;
 }
 
@@ -82,6 +85,7 @@ function open(lot: Lot | undefined, event: Extract<Examination, {action: 'open'}
     grams: event.grams,
     intake: marks,
     history: [{number: 1, readings: {}}],
+    adjudications: [],
   }};
 }
 

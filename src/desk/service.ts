@@ -1,6 +1,6 @@
 import {FormatError} from '../wire/bytes.js';
 import {FrameReader, type FrameItem} from '../wire/frame.js';
-import {decode} from '../wire/examination.js';
+import {decode, type InstrumentRecord} from '../wire/examination.js';
 import {Checkpoint} from './checkpoint.js';
 import {checkReceipt, issueReceipt, type Receipt} from './receipts.js';
 import {ExportVerification, type ExportDeclaration} from '../wire/export.js';
@@ -8,6 +8,7 @@ import {ExportReconciliation} from '../lab/reconciliation.js';
 import {checkHandoff, consignment, type Handoff, makeHandoff} from './handoff.js';
 import {inspectDesk} from './inspection.js';
 import {lotView} from '../lab/registry.js';
+import {validateAdjudicationRequest} from '../lab/adjudication.js';
 
 type Outcome = 'accepted' | 'rejected' | 'duplicate' | 'conflict' | 'wire-fault' | 'entry-fault' | 'undeclared-meter';
 interface Finding {
@@ -113,6 +114,41 @@ export class IntakeService {
   evidence(lot: string) {
     this.checkpoint.lot(lot);
     return this.checkpoint.evidenceFor(lot);
+  }
+
+  /**
+   * Re-adjudicate one previously rejected frame identified by its original
+   * evidence. The frame content is recovered from the retained journal so the
+   * operator only has to name meter, serial and its digest. Repeating the same
+   * requestId returns the one decision already recorded. Refusals (unknown
+   * serial, non-rejected frame, mismatched evidence) are journaled as decisions.
+   */
+  adjudicate(rawRequest: unknown) {
+    const request = validateAdjudicationRequest(rawRequest);
+    const record = this.originalFrame(request);
+    return this.checkpoint.adjudicate(request, record);
+  }
+
+  adjudication(requestId: string) {
+    const entry = this.checkpoint.adjudication(requestId);
+    if (!entry) throw new FormatError('not-found', 'no re-adjudication uses this request ID');
+    return entry;
+  }
+
+  /**
+   * Locate the retained frame named by the request. A placeholder frame is used
+   * when the serial was never observed, so the registry can record a refusal
+   * decision rather than dropping the request from the audit trail.
+   */
+  private originalFrame(request: {meter: number; serial: number; digest: string}): InstrumentRecord {
+    const located = this.checkpoint.frame(request.meter, request.serial);
+    if (located) return located;
+    return {
+      meter: request.meter,
+      serial: request.serial,
+      digest: request.digest,
+      event: {action: 'open', lot: '', crop: 'wheat', grams: 500},
+    };
   }
 
   lots() {

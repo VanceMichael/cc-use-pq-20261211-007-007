@@ -85,3 +85,27 @@ export async function receiveExport(file: string, exportFile: string, declaratio
 export async function readReceiptFile(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, 'utf8')) as unknown;
 }
+
+export async function requestAdjudication(file: string, requestFile: string) {
+  const payload = JSON.parse(await readFile(requestFile, 'utf8')) as unknown;
+  const lockFile = file + '.lock';
+  let lock;
+  try {
+    lock = await open(lockFile, 'wx', 0o600);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
+      throw new FormatError('busy', 'ledger is reserved by another intake process');
+    }
+    throw error;
+  }
+  try {
+    await lock.writeFile(String(process.pid) + '\n');
+    const service = await readDesk(file);
+    const decision = service.adjudicate(payload);
+    await replaceDesk(file, service);
+    return {decision, summary: service.summary()};
+  } finally {
+    await lock.close();
+    await unlink(lockFile);
+  }
+}

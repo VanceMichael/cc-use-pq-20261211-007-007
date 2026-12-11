@@ -25,6 +25,14 @@ interface ReceiptBody {
     previousDecision: Evidence;
     previousFailures: Measure[];
   }[];
+  readjudicationTrail: {
+    requestId: string;
+    reason: string;
+    original: Evidence;
+    effect: 'adopted' | 'refused';
+    code: string;
+    message: string;
+  }[];
 }
 
 export interface Receipt extends ReceiptBody {
@@ -52,6 +60,10 @@ function bodyDigest(body: ReceiptBody): string {
     retestTrail: body.retestTrail.map(step => ({
       round: step.round, reason: step.reason, request: sourceOnly(step.request),
       previousDecision: sourceOnly(step.previousDecision), previousFailures: step.previousFailures,
+    })),
+    readjudicationTrail: body.readjudicationTrail.map(step => ({
+      requestId: step.requestId, reason: step.reason, original: sourceOnly(step.original),
+      effect: step.effect, code: step.code, message: step.message,
     })),
   }));
 }
@@ -82,6 +94,17 @@ export function issueReceipt(lot: Lot): Receipt {
         request: sourceOnly(later.retest!.marks),
         previousDecision: sourceOnly(previous.marks),
         previousFailures: [...previous.verdict.failed],
+      };
+    }),
+    readjudicationTrail: lot.adjudications.map(entry => {
+      const outcome = entry.decision.outcome;
+      return {
+        requestId: entry.request.requestId,
+        reason: entry.request.reason,
+        original: sourceOnly(entry.request),
+        effect: outcome.effect,
+        code: outcome.code,
+        message: outcome.message,
       };
     }),
   };
